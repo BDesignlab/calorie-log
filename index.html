@@ -1,0 +1,254 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Calorie Log</title>
+<script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js" defer></script>
+<style>
+:root{color-scheme:light dark;--bg:#f6f7f4;--card:#fff;--ink:#18201b;--soft:#e3e8df;--accent:#14663f}
+@media(prefers-color-scheme:dark){:root{--bg:#101713;--card:#1d2821;--ink:#fff;--soft:#304037;--accent:#2a7d54}}
+body{font:16px system-ui,sans-serif;max-width:480px;margin:0 auto;padding:16px;background:var(--bg);color:var(--ink)}
+input,button{font:inherit;padding:12px;border-radius:12px;border:1px solid #8886;box-sizing:border-box;background:var(--card);color:var(--ink)}
+input{width:100%}
+button{border:0;background:var(--accent);color:#fff;min-width:48px}
+button.alt{background:var(--soft);color:var(--ink)}
+.row{display:flex;gap:8px;align-items:center;justify-content:space-between;margin:8px 0}
+.grow{flex:1}
+.card{background:var(--card);border-radius:16px;padding:16px;margin:12px 0}
+.hero{background:#14663f;color:#fff}
+.big{font-size:2.75rem;font-weight:700}
+progress{width:100%;accent-color:#b9f27c}
+label{display:block;font-size:.9rem;margin:8px 0}
+ul{list-style:none;padding:0;margin:0}
+li{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid #8883}
+#macros{font-size:.8rem;white-space:nowrap}
+#look{white-space:nowrap}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<div class="row"><button class="alt" id="prev" aria-label="Previous day">&#8249;</button><strong id="day"></strong><button class="alt" id="next" aria-label="Next day">&#8250;</button></div>
+
+<div class="card hero">
+  <div class="big" id="total"></div>
+  <div id="ofGoal"></div>
+  <progress id="bar" max="1" value="0" aria-label="Calories toward goal"></progress>
+  <div class="row" id="macros"></div>
+</div>
+<button class="alt" id="goalsBtn" style="width:100%">My goals</button>
+
+<form class="card" id="goals" hidden>
+  <label>Daily calories<input id="gcal" type="number" inputmode="numeric" min="1" required></label>
+  <div id="split"></div>
+  <p id="splitMsg" role="status"></p>
+  <button id="saveGoals">Save goals</button>
+</form>
+
+<div class="card"><label>Steps this day<input id="steps" type="number" inputmode="numeric" min="0"></label></div>
+
+<div class="row"><button class="grow" id="scan">Scan barcode</button><button class="grow alt" id="manual">Add by hand</button></div>
+<div class="row"><input id="code" inputmode="numeric" placeholder="Or type barcode number" aria-label="Barcode number"><button class="alt" id="look">Look up</button></div>
+<label>Scanning not working? Take a photo of the barcode<input id="photo" type="file" accept="image/*" capture="environment"></label>
+<div id="reader"></div>
+<button class="alt" id="stop" hidden>Stop camera</button>
+<p id="msg" role="status"></p>
+
+<form class="card" id="form" hidden>
+  <label>Food<input id="name" required></label>
+  <label>Amount eaten (grams)<input id="grams" type="number" step="any" min="0.1" required></label>
+  <p><strong>Per 100 g</strong> (check against the package; leave blank if not listed)</p>
+  <label>Calories<input id="kcal" type="number" step="any" min="0" required></label>
+  <div id="fields"></div>
+  <p id="preview"></p>
+  <div class="row"><button class="grow">Add to log</button><button type="button" class="grow alt" id="cancel">Cancel</button></div>
+</form>
+
+<div class="card">
+  <strong>More nutrition</strong>
+  <ul id="nutrients"></ul>
+  <button class="alt" id="more" aria-expanded="false">Show more</button>
+  <p><small>+ means at least one food didn't list it, so the real total may be higher. Targets are U.S. daily values for a 2,000-calorie diet. Sodium and added sugar are limits.</small></p>
+</div>
+
+<div class="card"><strong>Food log</strong><ul id="list"></ul></div>
+<div class="card"><strong>Recent foods</strong><ul id="recent"></ul></div>
+<p><small>Nutrition data from Open Food Facts (openfoodfacts.org), entered by volunteers. It can be wrong or incomplete.</small></p>
+
+<script>
+const $=id=>document.getElementById(id);
+const load=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch{return d}};
+const save=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch{$('msg').textContent='Could not save on this device.'}};
+
+const MACROS=[['p','Protein',4],['c','Carbs',4],['f','Fat',9]];
+// key, label, unit, daily value, Open Food Facts name, multiplier from grams
+const NUTRIENTS=[
+  ['sodium','Sodium','mg',2300,'sodium',1000],
+  ['fiber','Fiber','g',28,'fiber',1],
+  ['sugar','Added sugar','g',50,'added-sugars',1],
+  ['vitc','Vitamin C','mg',90,'vitamin-c',1000],
+  ['vitd','Vitamin D','mcg',20,'vitamin-d',1e6],
+  ['calcium','Calcium','mg',1300,'calcium',1000],
+  ['iron','Iron','mg',18,'iron',1000],
+  ['potassium','Potassium','mg',4700,'potassium',1000]
+];
+const KEYS=['kcal',...MACROS.map(m=>m[0]),...NUTRIENTS.map(n=>n[0])];
+const round=v=>Math.round(v*10)/10;
+
+let log=load('log',{}),recent=load('recent',[]),steps=load('steps',{}),date=new Date(),scanner=null,showAll=false;
+let goals=load('goals',null)||{cal:+load('goal','')||2000,p:30,c:40,f:30};
+let draft={...goals};
+const key=()=>[date.getFullYear(),date.getMonth()+1,date.getDate()].join('-');
+
+function row(text,label,fn){
+  const li=document.createElement('li'),s=document.createElement('span');
+  s.textContent=text;li.append(s);
+  if(label){const b=document.createElement('button');b.type='button';b.textContent=label;b.className='alt';b.onclick=fn;li.append(b)}
+  return li;
+}
+
+function render(){
+  $('day').textContent=date.toDateString();
+  const items=log[key()]||[];
+  const sum=k=>items.reduce((t,i)=>t+(i[k]??0)*i.grams/100,0);
+  const partial=k=>items.some(i=>i[k]==null);
+  const kcal=sum('kcal');
+  $('total').textContent=Math.round(kcal);
+  $('ofGoal').textContent='of '+goals.cal+' calories';
+  $('bar').value=Math.min(1,kcal/goals.cal);
+  $('macros').replaceChildren(...MACROS.map(([k,name,per])=>{
+    const s=document.createElement('span');
+    s.textContent=`${name} ${Math.round(sum(k))}${partial(k)?'+':''}/${Math.round(goals.cal*goals[k]/100/per)} g`;
+    return s;
+  }));
+  $('nutrients').replaceChildren(...NUTRIENTS.slice(0,showAll?NUTRIENTS.length:3).map(([k,name,unit,dv])=>
+    row(`${name}: ${round(sum(k))}${partial(k)?'+':''} of ${dv} ${unit}`)));
+  $('list').replaceChildren(...items.map((i,n)=>row(`${i.name}, ${i.grams} g, ${Math.round(i.kcal*i.grams/100)} cal`,'Remove',()=>{items.splice(n,1);save('log',log);render()})));
+  $('recent').replaceChildren(...recent.map(i=>row(i.name,'Add',()=>openForm(i))));
+  $('steps').value=steps[key()]??'';
+}
+
+function renderSplit(){
+  $('split').replaceChildren(...MACROS.map(([k,name,per])=>{
+    const div=document.createElement('div');div.className='row';
+    const text=document.createElement('span');text.className='grow';
+    text.textContent=`${name} ${draft[k]}% (${Math.round(draft.cal*draft[k]/100/per)} g)`;
+    div.append(text);
+    for(const [sign,step] of [['−',-5],['+',5]]){
+      const b=document.createElement('button');b.type='button';b.className='alt';b.textContent=sign;
+      b.setAttribute('aria-label',(step<0?'Less ':'More ')+name);
+      b.onclick=()=>{draft[k]=Math.min(100,Math.max(0,draft[k]+step));renderSplit()};
+      div.append(b);
+    }
+    return div;
+  }));
+  const total=draft.p+draft.c+draft.f;
+  $('splitMsg').textContent=`Total: ${total}%`+(total===100?'':'. It must equal 100% to save.');
+  $('saveGoals').disabled=total!==100;
+  $('saveGoals').style.opacity=total===100?1:.5;
+}
+
+$('fields').replaceChildren(...[...MACROS.map(([k,n])=>[k,n,'g']),...NUTRIENTS].map(([k,name,unit])=>{
+  const label=document.createElement('label'),input=document.createElement('input');
+  label.textContent=`${name} (${unit})`;
+  Object.assign(input,{id:k,type:'number',step:'any',min:'0'});
+  label.append(input);return label;
+}));
+
+function openForm(food){
+  $('name').value=food.name??'';
+  $('grams').value=food.grams??100;
+  for(const k of KEYS)$(k).value=food[k]??'';
+  $('form').hidden=false;preview();$('form').scrollIntoView({behavior:'smooth'});
+}
+function preview(){$('preview').textContent='This entry: '+Math.round((+$('kcal').value)*(+$('grams').value)/100)+' cal'}
+
+async function lookup(code){
+  code=code.replace(/\D/g,'');
+  if(!code)return;
+  $('msg').textContent='Looking up '+code+'…';
+  try{
+    const r=await fetch(`https://world.openfoodfacts.org/api/v2/product/${code}.json?fields=product_name,brands,nutriments,serving_quantity`);
+    const d=await r.json();
+    if(!d.product){$('msg').textContent='Not found. Enter it from the label.';openForm({});return}
+    const x=d.product,n=x.nutriments||{};
+    const get=(name,mult=1)=>n[name+'_100g']==null||n[name+'_100g']===''?null:round(n[name+'_100g']*mult);
+    const kj=get('energy-kj');
+    const food={name:[x.product_name,x.brands].filter(Boolean).join(' - '),grams:+x.serving_quantity||100,
+      kcal:get('energy-kcal')??(kj==null?null:Math.round(kj/4.184)),
+      p:get('proteins'),c:get('carbohydrates'),f:get('fat')};
+    for(const [k,,,,off,mult] of NUTRIENTS)food[k]=get(off,mult);
+    openForm(food);
+    $('msg').textContent='Found. Check the amount before adding.';
+  }catch{$('msg').textContent='Lookup failed. Check your connection or add it by hand.'}
+}
+
+const newScanner=()=>{
+  const F=Html5QrcodeSupportedFormats;
+  return new Html5Qrcode('reader',{formatsToSupport:[F.EAN_13,F.EAN_8,F.UPC_A,F.UPC_E]});
+};
+$('photo').onchange=async e=>{
+  const file=e.target.files[0];
+  if(!file)return;
+  await stop();
+  $('msg').textContent='Reading the photo…';
+  try{
+    const s=newScanner();
+    const code=await s.scanFile(file,false);
+    s.clear();lookup(code);
+  }catch{$('msg').textContent="Couldn't read a barcode. Fill the photo with it, in good light, or type the number."}
+  e.target.value='';
+};
+async function stop(){
+  const s=scanner;scanner=null;$('stop').hidden=true;
+  if(s){try{await s.stop();s.clear()}catch{}}
+}
+$('scan').onclick=async()=>{
+  if(scanner)return;
+  $('msg').textContent='Point the camera at the barcode.';
+  try{
+    scanner=newScanner();
+    $('stop').hidden=false;
+    await scanner.start({facingMode:'environment'},{fps:10,qrbox:{width:260,height:140},videoConstraints:{facingMode:'environment',width:{ideal:1920},height:{ideal:1080}}},async code=>{
+      if(!scanner)return;
+      await stop();lookup(code);
+    });
+  }catch{scanner=null;$('stop').hidden=true;$('msg').textContent='Camera unavailable. Allow camera access, or type the number.'}
+};
+$('stop').onclick=stop;
+$('look').onclick=()=>lookup($('code').value);
+$('manual').onclick=()=>openForm({});
+$('cancel').onclick=()=>$('form').hidden=true;
+$('form').oninput=preview;
+$('form').onsubmit=e=>{
+  e.preventDefault();
+  const food={name:$('name').value,grams:+$('grams').value};
+  for(const k of KEYS)food[k]=$(k).value===''?null:+$(k).value;
+  (log[key()]??=[]).push(food);
+  recent=[food,...recent.filter(i=>i.name!==food.name)].slice(0,10);
+  save('log',log);save('recent',recent);
+  $('form').hidden=true;$('code').value='';$('msg').textContent='Added.';render();
+};
+$('goalsBtn').onclick=()=>{
+  $('goals').hidden=!$('goals').hidden;
+  draft={...goals};$('gcal').value=draft.cal;renderSplit();
+};
+$('gcal').oninput=()=>{draft.cal=+$('gcal').value;renderSplit()};
+$('goals').onsubmit=e=>{
+  e.preventDefault();
+  if(draft.p+draft.c+draft.f!==100)return;
+  goals={...draft};save('goals',goals);$('goals').hidden=true;render();
+};
+$('steps').oninput=()=>{steps[key()]=$('steps').value;save('steps',steps)};
+$('more').onclick=()=>{
+  showAll=!showAll;
+  $('more').textContent=showAll?'Show less':'Show more';
+  $('more').setAttribute('aria-expanded',showAll);render();
+};
+$('prev').onclick=()=>{date.setDate(date.getDate()-1);render()};
+$('next').onclick=()=>{date.setDate(date.getDate()+1);render()};
+render();
+</script>
+</body>
+</html>
