@@ -25,6 +25,10 @@ ul{list-style:none;padding:0;margin:0}
 li{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid #8883}
 #macros{font-size:.8rem;white-space:nowrap}
 #look{white-space:nowrap}
+#camera{position:fixed;inset:0;z-index:10;display:flex;align-items:center;justify-content:center;padding:16px;background:#000c}
+.panel{width:100%;max-width:440px;max-height:100%;overflow:auto;background:var(--card);border-radius:16px;padding:12px;text-align:center}
+#reader video{display:block;margin:0 auto;max-width:100%;max-height:65vh}
+.panel button{width:100%;margin-top:12px}
 [hidden]{display:none!important}
 </style>
 </head>
@@ -51,8 +55,10 @@ li{display:flex;justify-content:space-between;align-items:center;gap:8px;padding
 <div class="row"><button class="grow" id="scan">Scan barcode</button><button class="grow alt" id="manual">Add by hand</button></div>
 <div class="row"><input id="code" inputmode="numeric" placeholder="Or type barcode number" aria-label="Barcode number"><button class="alt" id="look">Look up</button></div>
 <label>Scanning not working? Take a photo of the barcode<input id="photo" type="file" accept="image/*" capture="environment"></label>
-<div id="reader"></div>
-<button class="alt" id="stop" hidden>Stop camera</button>
+<div id="camera" role="dialog" aria-modal="true" aria-label="Barcode scanner" hidden>
+  <div class="panel"><p>Line up the barcode inside the box</p><div id="reader"></div><button class="alt" id="stop">Cancel</button></div>
+</div>
+<div id="photoReader" hidden></div>
 <p id="msg" role="status"></p>
 
 <form class="card" id="form" hidden>
@@ -184,9 +190,9 @@ async function lookup(code){
   }catch{$('msg').textContent='Lookup failed. Check your connection or add it by hand.'}
 }
 
-const newScanner=()=>{
+const newScanner=(id='reader')=>{
   const F=Html5QrcodeSupportedFormats;
-  return new Html5Qrcode('reader',{formatsToSupport:[F.EAN_13,F.EAN_8,F.UPC_A,F.UPC_E]});
+  return new Html5Qrcode(id,{formatsToSupport:[F.EAN_13,F.EAN_8,F.UPC_A,F.UPC_E]});
 };
 $('photo').onchange=async e=>{
   const file=e.target.files[0];
@@ -194,27 +200,31 @@ $('photo').onchange=async e=>{
   await stop();
   $('msg').textContent='Reading the photo…';
   try{
-    const s=newScanner();
+    const s=newScanner('photoReader');
     const code=await s.scanFile(file,false);
     s.clear();lookup(code);
   }catch{$('msg').textContent="Couldn't read a barcode. Fill the photo with it, in good light, or type the number."}
   e.target.value='';
 };
 async function stop(){
-  const s=scanner;scanner=null;$('stop').hidden=true;
+  const s=scanner;scanner=null;$('camera').hidden=true;document.body.style.overflow='';
   if(s){try{await s.stop();s.clear()}catch{}}
 }
 $('scan').onclick=async()=>{
   if(scanner)return;
-  $('msg').textContent='Point the camera at the barcode.';
+  $('msg').textContent='';
   try{
-    scanner=newScanner();
-    $('stop').hidden=false;
-    await scanner.start({facingMode:'environment'},{fps:10,qrbox:{width:260,height:140},videoConstraints:{facingMode:'environment',width:{ideal:1920},height:{ideal:1080}}},async code=>{
-      if(!scanner)return;
+    const s=scanner=newScanner();
+    $('camera').hidden=false;document.body.style.overflow='hidden';
+    await s.start({facingMode:'environment'},{fps:10,
+      qrbox:(w,h)=>({width:Math.max(50,Math.floor(w*.85)),height:Math.max(50,Math.floor(Math.min(h*.6,w*.5)))}),
+      videoConstraints:{facingMode:'environment',width:{ideal:1920},height:{ideal:1080}}},async code=>{
+      if(scanner!==s)return;
       await stop();lookup(code);
     });
-  }catch{scanner=null;$('stop').hidden=true;$('msg').textContent='Camera unavailable. Allow camera access, or type the number.'}
+    // Cancelled while the camera was still starting: shut it off.
+    if(scanner!==s){await s.stop();s.clear()}
+  }catch{await stop();$('msg').textContent='Camera unavailable. Allow camera access, or type the number.'}
 };
 $('stop').onclick=stop;
 $('look').onclick=()=>lookup($('code').value);
