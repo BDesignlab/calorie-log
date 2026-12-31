@@ -27,7 +27,10 @@ li{display:flex;justify-content:space-between;align-items:center;gap:8px;padding
 #look{white-space:nowrap}
 #camera{position:fixed;inset:0;z-index:10;display:flex;align-items:center;justify-content:center;padding:16px;background:#000c}
 .panel{width:100%;max-width:440px;max-height:100%;overflow:auto;background:var(--card);border-radius:16px;padding:12px;text-align:center}
-#reader video{display:block;margin:0 auto;max-width:100%;max-height:65vh}
+/* The scanner reads at the element's layout size, so lay it out large and shrink it only visually. */
+#fit{overflow:hidden}
+#reader{width:1080px;transform-origin:0 0}
+#reader video{display:block}
 .panel button{width:100%;margin-top:12px}
 [hidden]{display:none!important}
 </style>
@@ -56,7 +59,7 @@ li{display:flex;justify-content:space-between;align-items:center;gap:8px;padding
 <div class="row"><input id="code" inputmode="numeric" placeholder="Or type barcode number" aria-label="Barcode number"><button class="alt" id="look">Look up</button></div>
 <label>Scanning not working? Take a photo of the barcode<input id="photo" type="file" accept="image/*" capture="environment"></label>
 <div id="camera" role="dialog" aria-modal="true" aria-label="Barcode scanner" hidden>
-  <div class="panel"><p>Line up the barcode inside the box</p><div id="reader"></div><button class="alt" id="stop">Cancel</button></div>
+  <div class="panel"><p>Line up the barcode inside the box</p><div id="fit"><div id="reader"></div></div><label id="zoomRow" hidden>Zoom<input id="zoom" type="range"></label><button class="alt" id="stop">Cancel</button></div>
 </div>
 <div id="photoReader" hidden></div>
 <p id="msg" role="status"></p>
@@ -210,11 +213,30 @@ async function stop(){
   const s=scanner;scanner=null;$('camera').hidden=true;document.body.style.overflow='';
   if(s){try{await s.stop();s.clear()}catch{}}
 }
+function fitCamera(){
+  const box=$('fit'),r=$('reader');
+  const scale=Math.min(box.clientWidth/1080,innerHeight*.6/r.offsetHeight);
+  r.style.transform=`scale(${scale})`;
+  r.style.marginLeft=(box.clientWidth-1080*scale)/2+'px';
+  box.style.height=r.offsetHeight*scale+'px';
+}
+function setupZoom(s){
+  let z;
+  try{z=s.getRunningTrackCapabilities().zoom}catch{}
+  $('zoomRow').hidden=!z;
+  if(!z)return;
+  Object.assign($('zoom'),{min:z.min,max:Math.min(z.max,5),step:z.step||.1});
+  $('zoom').value=s.getRunningTrackSettings().zoom??z.min;
+  $('zoom').oninput=()=>s.applyVideoConstraints({advanced:[{zoom:+$('zoom').value}]}).catch(()=>{});
+}
+// Refit whenever the video changes size, including after it first appears or the phone rotates.
+new ResizeObserver(()=>{if(!$('camera').hidden)fitCamera()}).observe($('reader'));
 $('scan').onclick=async()=>{
   if(scanner)return;
   $('msg').textContent='';
   try{
     const s=scanner=newScanner();
+    $('fit').style.height='';$('zoomRow').hidden=true;
     $('camera').hidden=false;document.body.style.overflow='hidden';
     await s.start({facingMode:'environment'},{fps:10,
       qrbox:(w,h)=>({width:Math.max(50,Math.floor(w*.85)),height:Math.max(50,Math.floor(Math.min(h*.6,w*.5)))}),
@@ -223,7 +245,8 @@ $('scan').onclick=async()=>{
       await stop();lookup(code);
     });
     // Cancelled while the camera was still starting: shut it off.
-    if(scanner!==s){await s.stop();s.clear()}
+    if(scanner!==s){await s.stop();s.clear();return}
+    fitCamera();setupZoom(s);
   }catch{await stop();$('msg').textContent='Camera unavailable. Allow camera access, or type the number.'}
 };
 $('stop').onclick=stop;
