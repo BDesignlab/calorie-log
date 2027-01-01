@@ -82,7 +82,7 @@ li{display:flex;justify-content:space-between;align-items:center;gap:8px;padding
 </div>
 
 <div class="card"><strong>Food log</strong><ul id="list"></ul></div>
-<div class="card"><strong>Recent foods</strong><ul id="recent"></ul></div>
+<div class="card"><strong>Recent foods</strong><ul id="recent"></ul><button class="alt" id="moreRecent" aria-expanded="false">Show more</button></div>
 <p><small>Nutrition data from Open Food Facts (openfoodfacts.org), entered by volunteers. It can be wrong or incomplete.</small></p>
 
 <script>
@@ -105,7 +105,7 @@ const NUTRIENTS=[
 const KEYS=['kcal',...MACROS.map(m=>m[0]),...NUTRIENTS.map(n=>n[0])];
 const round=v=>Math.round(v*10)/10;
 
-let log=load('log',{}),recent=load('recent',[]),steps=load('steps',{}),date=new Date(),scanner=null,showAll=false;
+let log=load('log',{}),recent=load('recent',[]),steps=load('steps',{}),date=new Date(),scanner=null,showAll=false,allRecent=false;
 let goals=load('goals',null)||{cal:+load('goal','')||2000,p:30,c:40,f:30};
 let draft={...goals};
 const key=()=>[date.getFullYear(),date.getMonth()+1,date.getDate()].join('-');
@@ -134,7 +134,8 @@ function render(){
   $('nutrients').replaceChildren(...NUTRIENTS.slice(0,showAll?NUTRIENTS.length:3).map(([k,name,unit,dv])=>
     row(`${name}: ${round(sum(k))}${partial(k)?'+':''} of ${dv} ${unit}`)));
   $('list').replaceChildren(...items.map((i,n)=>row(`${i.name}, ${i.grams} g, ${Math.round(i.kcal*i.grams/100)} cal`,'Remove',()=>{items.splice(n,1);save('log',log);render()})));
-  $('recent').replaceChildren(...recent.map(i=>row(i.name,'Add',()=>openForm(i))));
+  $('moreRecent').hidden=recent.length<=5;
+  $('recent').replaceChildren(...recent.slice(0,allRecent?recent.length:5).map(i=>row(i.name,'Add',()=>openForm(i))));
   $('steps').value=steps[key()]??'';
 }
 
@@ -259,7 +260,7 @@ $('form').onsubmit=e=>{
   const food={name:$('name').value,grams:+$('grams').value};
   for(const k of KEYS)food[k]=$(k).value===''?null:+$(k).value;
   (log[key()]??=[]).push(food);
-  recent=[food,...recent.filter(i=>i.name!==food.name)].slice(0,10);
+  recent=[food,...recent.filter(i=>i.name!==food.name)].slice(0,50);
   save('log',log);save('recent',recent);
   $('form').hidden=true;$('code').value='';$('msg').textContent='Added.';render();
 };
@@ -278,6 +279,11 @@ $('more').onclick=()=>{
   showAll=!showAll;
   $('more').textContent=showAll?'Show less':'Show more';
   $('more').setAttribute('aria-expanded',showAll);render();
+};
+$('moreRecent').onclick=()=>{
+  allRecent=!allRecent;
+  $('moreRecent').textContent=allRecent?'Show less':'Show more';
+  $('moreRecent').setAttribute('aria-expanded',allRecent);render();
 };
 $('prev').onclick=()=>{date.setDate(date.getDate()-1);render()};
 $('next').onclick=()=>{date.setDate(date.getDate()+1);render()};
