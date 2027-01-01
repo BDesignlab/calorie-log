@@ -66,7 +66,9 @@ li{display:flex;justify-content:space-between;align-items:center;gap:8px;padding
 
 <form class="card" id="form" hidden>
   <label>Food<input id="name" required></label>
-  <label>Amount eaten (grams)<input id="grams" type="number" step="any" min="0.1" required></label>
+  <p id="servingInfo"></p>
+  <label id="servingsRow">Servings<input id="servings" type="number" step="any" min="0"></label>
+  <label>Amount eaten (grams or ml)<input id="grams" type="number" step="any" min="0.1" required></label>
   <p><strong>Per 100 g</strong> (check against the package; leave blank if not listed)</p>
   <label>Calories<input id="kcal" type="number" step="any" min="0" required></label>
   <div id="fields"></div>
@@ -166,7 +168,12 @@ $('fields').replaceChildren(...[...MACROS.map(([k,n])=>[k,n,'g']),...NUTRIENTS].
   label.append(input);return label;
 }));
 
+let serving=null;
 function openForm(food){
+  serving=food.serving?{g:food.serving,text:food.servingText}:null;
+  $('servingsRow').hidden=!serving;
+  $('servings').value=serving?round((food.grams??serving.g)/serving.g):'';
+  $('servingInfo').textContent=serving?'Label serving: '+(serving.text||serving.g+' g'):'Serving size not listed. Enter the amount from the label.';
   $('name').value=food.name??'';
   $('grams').value=food.grams??100;
   for(const k of KEYS)$(k).value=food[k]??'';
@@ -179,13 +186,13 @@ async function lookup(code){
   if(!code)return;
   $('msg').textContent='Looking up '+code+'…';
   try{
-    const r=await fetch(`https://world.openfoodfacts.org/api/v2/product/${code}.json?fields=product_name,brands,nutriments,serving_quantity`);
+    const r=await fetch(`https://world.openfoodfacts.org/api/v2/product/${code}.json?fields=product_name,brands,nutriments,serving_quantity,serving_size`);
     const d=await r.json();
     if(!d.product){$('msg').textContent='Not found. Enter it from the label.';openForm({});return}
     const x=d.product,n=x.nutriments||{};
     const get=(name,mult=1)=>n[name+'_100g']==null||n[name+'_100g']===''?null:round(n[name+'_100g']*mult);
     const kj=get('energy-kj');
-    const food={name:[x.product_name,x.brands].filter(Boolean).join(' - '),grams:+x.serving_quantity||100,
+    const food={name:[x.product_name,x.brands].filter(Boolean).join(' - '),grams:+x.serving_quantity||100,serving:+x.serving_quantity||null,servingText:x.serving_size||'',
       kcal:get('energy-kcal')??(kj==null?null:Math.round(kj/4.184)),
       p:get('proteins'),c:get('carbohydrates'),f:get('fat')};
     for(const [k,,,,off,mult] of NUTRIENTS)food[k]=get(off,mult);
@@ -254,10 +261,16 @@ $('stop').onclick=stop;
 $('look').onclick=()=>lookup($('code').value);
 $('manual').onclick=()=>openForm({});
 $('cancel').onclick=()=>$('form').hidden=true;
-$('form').oninput=preview;
+$('form').oninput=e=>{
+  if(serving){
+    if(e.target.id==='servings')$('grams').value=$('servings').value===''?'':round($('servings').value*serving.g);
+    if(e.target.id==='grams')$('servings').value=$('grams').value===''?'':round($('grams').value/serving.g);
+  }
+  preview();
+};
 $('form').onsubmit=e=>{
   e.preventDefault();
-  const food={name:$('name').value,grams:+$('grams').value};
+  const food={name:$('name').value,grams:+$('grams').value,serving:serving?.g??null,servingText:serving?.text??''};
   for(const k of KEYS)food[k]=$(k).value===''?null:+$(k).value;
   (log[key()]??=[]).push(food);
   recent=[food,...recent.filter(i=>i.name!==food.name)].slice(0,50);
